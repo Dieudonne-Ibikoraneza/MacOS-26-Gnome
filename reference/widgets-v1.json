@@ -1,0 +1,7 @@
+{
+  "metadata.json": "971d13c0265a139bf1fae55aa1061ff057f69133917210ecff92948fd9441462",
+  "lib/desktopWidget.js": "f3cc74500200bc666c74a5fb274bb0b0fff0f1e4495fc6394374e1d31dca65af",
+  "widgets/calendar.js": "79d5631bbdda3ce3ccb17249505260cb5dca6a2ead5d3897c19e6ee6b7eed730",
+  "helpers/calendar-events.js": "f3e2a8325c8f6de614bc05549c950265748ecfd310f6a980e54ac7c034cf2961",
+  "lib/calendarEvents.js": "8d5cb6040603eecf4f2890f6707f34e5f515945c1d20c51c2a740e501ea4663e"
+}

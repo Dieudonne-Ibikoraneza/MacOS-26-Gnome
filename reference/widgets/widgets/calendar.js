@@ -12,6 +12,8 @@
 
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GnomeDesktop from 'gi://GnomeDesktop';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
@@ -67,7 +69,7 @@ class CalendarWidget extends DesktopWidget {
         this._items = [];   // event list rows, see _buildItems()
         this._scroll = 0;
 
-        // Reactive only to scroll the event list; presses still drag.
+        // Keep scrolling and let the parent distinguish clicks from drags.
         this._canvas = new St.DrawingArea({reactive: true});
         this._canvas.connect('repaint', () => {
             const cr = this._canvas.get_context();
@@ -155,6 +157,7 @@ class CalendarWidget extends DesktopWidget {
                 continue;
 
             const item = {
+                uid: ev.uid, date: day,
                 title: ev.title || _('Untitled event'),
                 color: /^#[0-9a-f]{6}/i.test(ev.color ?? '') ? rgba(ev.color.slice(0, 7)) : DEFAULT_EVENT_COLOR,
             };
@@ -181,6 +184,7 @@ class CalendarWidget extends DesktopWidget {
         add(_('This week'), sections.week);
         add(_('Upcoming'), sections.upcoming);
         this._items = items;
+        this._scroll = Math.min(this._scroll, Math.max(0, (this._listContentHeight ?? 0) - (this._listBox?.h ?? 0)));
         this._canvas.queue_repaint();
     }
 
@@ -231,11 +235,46 @@ class CalendarWidget extends DesktopWidget {
         this._canvas.queue_repaint();
     }
 
+    onClick(x, y) {
+        this._events.refresh();
+        const grid = this._grid;
+        if (grid && x >= grid.left && x < grid.left + grid.cellW * 7 && y >= grid.top) {
+            const day = Math.floor((x - grid.left) / grid.cellW) +
+                7 * Math.floor((y - grid.top) / grid.cellH) - grid.offset + 1;
+            if (day >= 1 && day <= grid.lastDay) {
+                this._openCalendar(new Date(grid.year, grid.monthIndex, day));
+                return;
+            }
+        }
+        const card = this._wide && this._cards?.find(c =>
+            x >= c.left && x < c.right && y >= c.top && y < c.bottom);
+        this._openCalendar(card?.item.date, card?.item.uid);
+    }
+
+    _openCalendar(date, uid) {
+        const program = GLib.find_program_in_path('gnome-calendar');
+        if (program && (date || uid)) {
+            const target = uid ? ['--uuid', uid] : ['--date',
+                GLib.DateTime.new_local(date.getFullYear(), date.getMonth() + 1,
+                    date.getDate(), 12, 0, 0).format('%Y-%m-%d')];
+            try {
+                Gio.Subprocess.new([program, ...target], Gio.SubprocessFlags.NONE);
+                return;
+            } catch (e) {
+                console.warn('Mac26: could not open the requested calendar item');
+            }
+        }
+        const app = Shell.AppSystem.get_default().lookup_app('org.gnome.Calendar.desktop');
+        if (app)
+            app.activate();
+        else if (program)
+            Gio.Subprocess.new([program], Gio.SubprocessFlags.NONE);
+        else
+            this._openMenu();
+    }
+
     addMenuItems(menu) {
-        menu.addAction(_('Open Calendar'), () => {
-            Shell.AppSystem.get_default()
-                .lookup_app('org.gnome.Calendar.desktop')?.activate();
-        });
+        menu.addAction(_('Open Calendar'), () => this._openCalendar());
         menu.addAction(_('Refresh Events'), () => this._events.refresh());
     }
 
@@ -309,6 +348,7 @@ class CalendarWidget extends DesktopWidget {
         const monthIndex = this._today.getMonth();
         const offset = (new Date(year, monthIndex, 1).getDay() - firstDow + 7) % 7;
         const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+        this._grid = {left, top: gridTop, cellW, cellH, offset, year, monthIndex, lastDay};
         const badgeDiameter = Math.min(cellW, cellH) * 1.02;
 
         for (let day = 1; day <= lastDay; day++) {
@@ -336,14 +376,17 @@ class CalendarWidget extends DesktopWidget {
         const spacing = Math.round(h * 0.025);
         const box = {x: margin, y: margin, w: Math.max(1, panelW - 2 * margin), h: h - 2 * margin, step: cardH + spacing};
         this._listBox = box;
+        this._cards = [];
         const text = new TextPainter(cr);
         const fg = colors.foreground;
 
         if (this._items.length === 0) {
             this._listContentHeight = 0;
             setSource(cr, fg, 0.45);
-            const message = this._events.loaded ? _('No upcoming events')
-                : this._events.failed ? _('Couldn’t read your calendars') : _('Loading events…');
+            const message = this._events.failed ? _('Calendar unavailable')
+                : !this._events.loaded ? _('Loading events…')
+                : this._events.sources === 0 ? _('No calendars selected')
+                : _('No upcoming events');
             text.draw(message,
                 panelW / 2, h / 2, {family: FONT_FAMILY, size: labelSize}, {align: 0.5, valign: 0.5, maxWidth: box.w});
             return;
@@ -367,8 +410,11 @@ class CalendarWidget extends DesktopWidget {
                 continue;
             }
 
-            if (y + cardH > box.y - 1 && y < box.y + box.h)
+            if (y + cardH > box.y - 1 && y < box.y + box.h) {
+                this._cards.push({item, left: box.x, right: box.x + box.w,
+                    top: Math.max(box.y, y), bottom: Math.min(box.y + box.h, y + cardH)});
                 this._paintCard(cr, text, item, box.x, y, box.w, cardH, cardSize, colors);
+            }
             y += cardH + spacing;
         }
         this._listContentHeight = y + this._scroll - spacing - box.y;

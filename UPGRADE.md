@@ -7,16 +7,27 @@ This upgrade works by itself or on top of the existing MacOS 26 appearance. Keep
 ./upgrade.sh --apply
 ```
 
-The first command previews. The second adds the controls, the Montclair wallpaper and a GNOME Shell extension. **Sign out and back in once** to load the widgets on Wayland. Use the regular GNOME session with user extensions enabled. The installer uses the system Python 3.11+, PyGObject and glib-compile-schemas (Kali packages python3-gi and libglib2.0-bin). It runs offline.
+The first command checks what is installed. The second repairs missing files, updates managed widget code and GTK styles, and applies the default [application compatibility settings](COMPATIBILITY.md). You can run both commands again without undoing earlier upgrades. The script checks the actual files and settings and retains the original rollback records. It leaves modified or unknown files alone and reports conflicts. Keep the files in `~/.local/state/macos26-gnome51` for rollback.
 
-- For just the controls, run `./upgrade.sh --buttons-only --apply` and reopen your apps.
-- To leave the existing background in place, use `./upgrade.sh --keep-wallpaper --apply`.
-- For widgets and wallpaper without changing the window buttons, use `./upgrade.sh --widgets-only --apply`.
-- To undo only this upgrade, run `./upgrade.sh --undo --apply` from this directory. Sign out and back in. Undo before changing options or before removing the earlier base theme.
+Reopen affected apps completely, including browser background processes. **Sign out and back in once** when widget code changes. Do not run the installer with sudo. On Kali, the installer needs GNOME 51, system Python 3.11+, python3-gi and libglib2.0-bin.
 
-## What to expect
+## Options
 
-GTK 3 and GTK 4 window buttons show red, yellow and green circles. Hovering reveals × for close, − for minimize and □ for maximize. Their normal hit targets and actions remain. Apps that use custom title bars or sandboxed settings may draw their own buttons. The upgrade appends a marked block to each gtk.css and removes that exact block on rollback. Linked files are left alone and the installer stops before writing.
+- `./upgrade.sh --buttons-only --apply` updates desktop GTK controls without changing widgets or per-app settings.
+- `./upgrade.sh --widgets-only --apply` updates just the widget layer and its wallpaper. Add `--keep-wallpaper` to keep your background.
+- `./upgrade.sh --flatpak APP_ID --apply` adds GTK styles for another installed Flatpak with an existing config folder. Brave, Chromium, Chrome, Edge, Vivaldi and VS Code Flatpak config folders are detected automatically.
+- `./upgrade.sh --firefox --apply` includes the closed default Firefox profile. Codex uses a separate, build-specific opt-in documented in the compatibility guide.
+- `./compat.sh --undo --apply` removes the compatibility layer. `./upgrade.sh --undo --apply` removes the widget and desktop control layer. Run both in this order to reverse a full upgrade. Earlier base theme settings are preserved.
+
+## Using the widgets
+
+Click a clock to open Clocks or date settings. Click the weather card to refresh it and open GNOME Weather where available. Click a date or event to open it in GNOME Calendar. Other cards expose their menu or dedicated controls. A short click does not move a card. Drag at least eight pixels to reposition it. Lock Position still allows clicks. Right-click a card to see actions and preferences.
+
+Run `./upgrade.sh --check-calendar` for source counts, failed reads and the number of events within the selected date range. The command does not print event names. If the reader is missing on Kali, install the calendar packages with `sudo apt install gjs gnome-calendar evolution-data-server gir1.2-ecal-2.0`. Select **Wide** in the calendar widget settings for the list. In GNOME Calendar, enable the calendars you want and confirm your accounts have synced. The widget reads selected Evolution Data Server calendars, refreshes every two minutes and also offers **Refresh Events** on right-click. If no events exist in the selected date range, the list is empty.
+
+## Window controls
+
+Hover over the close and minimize buttons to see × and −. The green button shows a square to maximize and overlapping squares to restore a maximized window. Minimized windows have no visible title bar. Apps that draw custom frames can ignore GTK styles. In Brave, try **Settings → Appearance → Use system title bar and borders** if the browser frame still uses its own controls.
 
 The 13 glass cards use the layout of 01-desktop-widgets. They scale to the primary monitor's work area. Drag a card to move it, or right-click it for preferences. In **Extensions → Mac26 Desktop Widgets**, choose which cards to show and set the weather location. Weather starts in Paris to match the reference. Cities and coordinates for weather queries go to Open-Meteo. The calendar uses GNOME calendars, and music follows compatible players. The lyrics view can request track information from LRCLIB. The reference's sample events and music are not installed. Your changes to widget preferences are kept for reuse.
 

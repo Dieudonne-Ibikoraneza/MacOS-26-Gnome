@@ -9,7 +9,7 @@
 // It doesn't use gnome-shell-calendar-server, whose single shared time range
 // belongs to the top-bar calendar.
 //
-// Output: [{title, start, end, allDay, color, calendar}] with start/end in
+// Output: {sources, failures, events: [{uid, title, start, end, allDay, color}]} with start/end in
 // epoch seconds (all-day events: local midnight), sorted by start.
 
 import ECal from 'gi://ECal?version=2.0';
@@ -49,6 +49,7 @@ function main([start, end]) {
     // UTC unless set; use the local zone, as gnome-shell-calendar-server does.
     const localZone = ICalGLib.Timezone.get_builtin_timezone(GLib.TimeZone.new_local().get_identifier());
     const events = [];
+    let sources = 0, failures = 0;
     const seen = new Set();
     const clients = []; // kept alive until exit; see the dispose note below
 
@@ -59,6 +60,7 @@ function main([start, end]) {
         if (!extension.get_selected())
             continue;
 
+        sources++;
         let client;
         try {
             client = ECal.Client.connect_sync(source, ECal.ClientSourceType.EVENTS,
@@ -67,12 +69,11 @@ function main([start, end]) {
             if (localZone)
                 client.set_default_timezone(localZone);
         } catch (e) {
-            printerr(`${source.get_display_name()}: ${e.message}`);
+            failures++;
             continue;
         }
 
         const color = extension.get_color() || '';
-        const calendar = source.get_display_name();
         try {
             client.generate_instances_sync(start, end, null, (comp, instStart, instEnd) => {
                 const allDay = instStart.is_date();
@@ -80,20 +81,22 @@ function main([start, end]) {
                 let e = instEnd ? toEpoch(instEnd, instEnd.is_date()) : s;
                 if (e < s)
                     e = s;
-                const key = `${comp.get_uid()}|${s}`;
+                const key = `${source.get_uid()}|${comp.get_uid()}|${s}`;
                 if (!seen.has(key)) {
                     seen.add(key);
-                    events.push({title: comp.get_summary() ?? '', start: s, end: e, allDay, color, calendar});
+                    events.push({uid: comp.get_uid(), title: comp.get_summary() ?? '', start: s, end: e, allDay, color});
                 }
                 return true;
             });
         } catch (e) {
-            printerr(`${calendar}: ${e.message}`);
+            failures++;
         }
     }
 
     events.sort((a, b) => a.start - b.start || Number(b.allDay) - Number(a.allDay));
-    print(JSON.stringify(events));
+    print(JSON.stringify(ARGV[2] === '--counts'
+        ? {sources, failures, count: events.length}
+        : {sources, failures, events}));
 
     // Dispose the registry now: left to the garbage collector at exit, its
     // dispose dispatches a main-context source after GJS has torn down and

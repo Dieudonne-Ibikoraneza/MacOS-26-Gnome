@@ -4,7 +4,7 @@ A local adaptation of [xnoviiq/MacOS-26-Gnome](https://github.com/xnoviiq/MacOS-
 
 ## Codex and other apps
 
-Preview `./compat.sh` and apply `./compat.sh --apply` after your other layers. This sets up in-window controls and removes older duplicate panel buttons. See the [compatibility guide](COMPATIBILITY.md) for app support, the optional local Codex build, Firefox styling and rollback.
+The full `./upgrade.sh --apply` includes default compatibility fixes and repairs missing files on repeat runs. Use `./compat.sh --apply` to apply only the compatibility layer. This sets up in-window controls and removes older duplicate panel buttons. See the [compatibility guide](COMPATIBILITY.md) for app support, the optional local Codex build, Firefox styling and rollback.
 
 ## Add the 01-desktop-widgets layout and colored hover buttons
 

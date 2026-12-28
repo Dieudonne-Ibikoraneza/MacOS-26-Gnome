@@ -42,6 +42,86 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(result.returncode == 0, not fail, result.stdout)
         return result.stdout
 
+    def test_repair_missing_files_and_existing_compat(self):
+        self.cli("./upgrade.sh", "--apply")
+        journal = self.state / "reference.json"
+        original = json.loads(journal.read_text())
+        gtk = self.config / "gtk-3.0/gtk.css"
+        gtk.write_text("/* other */")
+        icon = self.data / "mac26/controls/close.svg"
+        icon.unlink()
+        widget = self.data / "gnome-shell/extensions/mac26-widgets@local"
+        schema = widget / "schemas/gschemas.compiled"
+        schema.unlink()
+        (widget / "lib/calendarEvents.js").unlink()
+        self.code.write_bytes(self.original)
+        self.cli("gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout", ":close")
+        self.cli("gsettings", "set", "org.gnome.shell", "enabled-extensions", "['other@local']")
+        self.cli("./upgrade.sh")
+        self.assertFalse(icon.exists())
+        self.assertEqual(self.code.read_bytes(), self.original)
+        self.cli("./upgrade.sh", "--apply")
+        self.assertTrue(icon.exists() and schema.exists())
+        self.assertTrue((widget / "lib/calendarEvents.js").exists())
+        self.assertIn("native", self.code.read_text())
+        self.assertEqual(gtk.read_text().count("Mac26 traffic lights v1"), 1)
+        self.assertIn("window.maximized", gtk.read_text())
+        self.assertIn("restore-hover.svg", gtk.read_text())
+        self.assertIn("mac26-widgets@local", self.cli("gsettings", "get", "org.gnome.shell", "enabled-extensions"))
+        current = journal.read_bytes()
+        self.assertIn("already applied", self.cli("./upgrade.sh", "--apply"))
+        self.assertEqual(current, journal.read_bytes())
+        self.assertEqual(json.loads(current)["assets"], original["assets"])
+        self.cli("./uninstall.sh", "--apply")
+        self.assertEqual(gtk.read_text(), "/* other */")
+        self.assertEqual(self.code.read_bytes(), self.original)
+        self.assertEqual(self.cli("gsettings", "get", "org.gnome.shell", "enabled-extensions").strip(),
+                         "['other@local']")
+
+    def test_flatpak_sandbox_and_no_duplicate_blocks(self):
+        config = self.home / ".var/app/com.brave.Browser/config"
+        gtk = config / "gtk-3.0/gtk.css"
+        gtk.parent.mkdir(parents=True)
+        gtk.write_text("/* existing */")
+        self.cli("./upgrade.sh", "--buttons-only", "--apply")
+        self.assertFalse(self.sheet.exists())
+        self.assertNotIn("native", self.code.read_text())
+        self.cli("./upgrade.sh", "--apply")
+        self.assertIn(str(config / "mac26-controls").replace(" ", "%20"), gtk.read_text())
+        self.assertIn("data:image/svg+xml", (config / "gtk-4.0/gtk.css").read_text())
+        self.assertTrue((config / "mac26-controls/restore-hover.svg").is_file())
+        self.cli("./upgrade.sh", "--apply")
+        self.assertEqual(gtk.read_text().count("Mac26 traffic lights v1"), 1)
+        self.cli("./compat.sh", "--undo", "--apply")
+        self.assertEqual(gtk.read_text(), "/* existing */")
+        self.assertFalse((config / "mac26-controls").exists())
+        self.assertFalse(self.panel.exists())
+
+    def test_upgrade_keeps_user_changes_on_error(self):
+        self.cli("./upgrade.sh", "--apply")
+        widget = self.data / "gnome-shell/extensions/mac26-widgets@local/extension.js"
+        widget.write_text("custom")
+        css = self.config / "gtk-4.0/gtk.css"
+        css.write_text("unrelated")
+        self.cli("./upgrade.sh", "--apply", fail=True)
+        self.assertEqual(css.read_text(), "unrelated")
+        self.assertEqual(widget.read_text(), "custom")
+
+    def test_older_css_and_compat_first(self):
+        self.cli("./compat.sh", "--apply")
+        journal = self.state / "compatibility.json"
+        record = json.loads(journal.read_text())
+        css = self.config / "gtk-4.0/gtk.css"
+        old = "\n/* Mac26 traffic lights v1 */\n/* older */\n"
+        record["css"]["4.0"]["block"] = old
+        css.write_text("/* keep */" + old)
+        journal.write_text(json.dumps(record))
+        self.cli("./upgrade.sh", "--apply")
+        self.assertIn("window.maximized", css.read_text())
+        self.assertNotIn("older", css.read_text())
+        self.cli("./uninstall.sh", "--apply")
+        self.assertEqual(css.read_text(), "/* keep */")
+
     def test_standalone_and_undo(self):
         self.cli("./compat.sh", "--firefox")
         self.assertFalse(self.data.exists())

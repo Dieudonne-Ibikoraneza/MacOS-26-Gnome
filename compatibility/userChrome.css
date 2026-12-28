@@ -43,4 +43,8 @@
   .titlebar-buttonbox :is(.titlebar-max,.titlebar-restore):hover > .toolbarbutton-icon {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 5h6v6H5Z' stroke='%2328201c' stroke-width='1.4' fill='none'/%3E%3C/svg%3E") !important;
   }
+  .titlebar-buttonbox .titlebar-restore:hover > .toolbarbutton-icon,
+  :root[sizemode="maximized"] .titlebar-buttonbox .titlebar-max:hover > .toolbarbutton-icon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.5h5v5h-5Z M6.5 6.5v-2h5v5h-2' stroke='%2328201c' stroke-width='1.2' fill='none'/%3E%3C/svg%3E") !important;
+  }
 }

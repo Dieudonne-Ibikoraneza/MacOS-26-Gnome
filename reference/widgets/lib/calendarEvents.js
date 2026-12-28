@@ -5,7 +5,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-const REFRESH_MINUTES = 10;
+const REFRESH_MINUTES = 2;
 const HELPER_TIMEOUT_SECONDS = 90;
 
 export class CalendarEvents {
@@ -36,8 +36,15 @@ export class CalendarEvents {
     }
 
     refresh() {
-        if (this._subprocess || !this._gjs)
+        if (!this._gjs) {
+            this.failed = true;
+            this._onChanged(this.events);
             return;
+        }
+        if (this._subprocess) {
+            this._pending = true;
+            return;
+        }
 
         const today = GLib.DateTime.new_now_local();
         const start = GLib.DateTime.new_local(today.get_year(), today.get_month(), today.get_day_of_month(), 0, 0, 0);
@@ -50,6 +57,8 @@ export class CalendarEvents {
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
         } catch (e) {
             console.warn(`liquidglass-widgets: calendar events: ${e.message}`);
+            this.failed = true;
+            this._onChanged(this.events);
             return;
         }
         this._subprocess = proc;
@@ -72,14 +81,25 @@ export class CalendarEvents {
                     throw new Error(p.get_if_exited()
                         ? `helper exited with status ${p.get_exit_status()}` : 'helper was stopped');
                 }
-                this.events = JSON.parse(stdout);
+                const data = JSON.parse(stdout);
+                if (!Array.isArray(data.events))
+                    throw new Error('Invalid calendar result');
+                this.sources = data.sources;
+                this.failed = data.failures > 0;
+                if (this.failed)
+                    console.warn(`Mac26: could not read ${data.failures} of ${data.sources} calendars`);
+                if (data.sources === 0 || data.sources > data.failures)
+                    this.events = data.events;
                 this.loaded = true;
-                this.failed = false;
                 this._onChanged(this.events);
             } catch (e) {
                 console.warn(`liquidglass-widgets: calendar events: ${e.message}`);
                 this.failed = true;
                 this._onChanged(this.events);
+            }
+            if (this._pending) {
+                this._pending = false;
+                this.refresh();
             }
         });
     }
@@ -90,6 +110,7 @@ export class CalendarEvents {
         if (this._timeoutId)
             GLib.source_remove(this._timeoutId);
         this._refreshId = this._timeoutId = 0;
+        this._pending = false;
         this._subprocess?.force_exit();
         this._subprocess = null;
         this._onChanged = () => {};

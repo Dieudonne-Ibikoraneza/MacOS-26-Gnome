@@ -12,6 +12,10 @@ Hover over a colored control to reveal its symbol. A window can omit actions it 
 | Firefox | Optional styling for the browser’s own controls. Quit Firefox completely, then run `./compat.sh --firefox --apply`. This edits two preferences and adds a marked section to userChrome.css in the default profile. Locked or ambiguous profiles are skipped with an error. |
 | Qt and other custom frames | The toolkit or app controls the appearance. Select system window decorations where offered. No duplicate panel controls are added. |
 
+## Brave and sandboxed apps
+
+The full upgrade also runs the compatibility checks. Existing Flatpak config directories for Brave, Chrome, Chromium, Edge, Vivaldi and VS Code receive their own GTK rules and local button images. This keeps the sandbox permissions and browser profile intact. Quit and reopen the browser to pick up the changes. For a browser-specific frame, switch on **Use system title bar and borders** in Appearance when available. For another GTK app use `./compat.sh --flatpak APP_ID --apply`. Apps with custom controls can still ignore GTK rules.
+
 ## Optional local Codex build
 
 Only the Fedora ChatGPT/Codex 26.1201.41126 x86_64 package with the tested app archive is supported. The local copy is unofficial and uses your normal profile, credentials and app permissions. The installer leaves the original package intact. It needs Node, npm, desktop-file-utils and about 1.5 GB of space. It may download locked build dependencies with npm lifecycle scripts disabled.

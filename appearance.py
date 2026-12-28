@@ -1,5 +1,6 @@
 """GNOME 51 appearance installer. All modifications are opt-in and per user."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -54,20 +55,41 @@ ASSETS["panel"] = "gnome-shell/extensions/" + PANEL_ID
 CSS_MARKER = b"/* Mac26 traffic lights v1 */"
 
 
-def control_css(version):
+BROWSER_APPS = ("com.brave.Browser", "com.google.Chrome", "org.chromium.Chromium",
+                "com.microsoft.Edge", "com.vivaldi.Vivaldi", "com.microsoft.VSCode")
+
+
+def flatpak_config(app):
+    require(re.fullmatch(r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+){2,}", app), "Invalid Flatpak ID")
+    root = Path.home() / ".var/app" / app / "config"
+    require(root.resolve() == root, f"Refusing linked Flatpak config: {root}")
+    return root
+
+
+def asset_path(name):
+    if name.startswith("flatpak/"):
+        return flatpak_config(name.split("/", 1)[1]) / "mac26-controls"
+    return DATA / ASSETS[name]
+
+
+def control_css(version, asset="controls"):
     from base64 import b64encode
     chunks = ["", CSS_MARKER.decode()]
-    for name in ("close", "minimize", "maximize"):
+    for name in ("close", "minimize", "maximize", "restore"):
         selectors = (["windowcontrols button." + name, "windowcontrols button." + name + ".image-button"]
                      if version == "4.0" else ["button.titlebutton." + name,
                                               "headerbar button.titlebutton." + name])
+        if name == "restore":
+            selectors.extend("window.maximized " + item.replace(".restore", ".maximize")
+                             for item in list(selectors))
         def rule(suffix, body):
             chunks.append(",\n".join(s + suffix for s in selectors) + " { " + body + " }")
         def image(hover):
-            filename = name + ("-hover" if hover else "") + ".svg"
+            icon = "maximize" if name == "restore" and not hover else name
+            filename = icon + ("-hover" if hover else "") + ".svg"
             # GTK 3 needs file URLs, GTK 4 can embed SVG data directly.
             if version == "3.0":
-                url = (DATA / ASSETS["controls"] / filename).as_uri()
+                url = (asset_path(asset) / filename).as_uri()
             else:
                 svg = (ROOT / "reference/controls" / filename).read_bytes()
                 url = "data:image/svg+xml;base64," + b64encode(svg).decode()
@@ -84,8 +106,12 @@ def control_css(version):
 
 
 def css_path(version):
+    root = CONFIG
+    if "/" in version:
+        app, version = version.split("/", 1)
+        root = flatpak_config(app)
     require(version in ("3.0", "4.0"), "Unknown GTK version")
-    path = CONFIG / ("gtk-" + version) / "gtk.css"
+    path = root / ("gtk-" + version) / "gtk.css"
     require(not path.is_symlink() and not path.parent.is_symlink() and
             (not path.exists() or (path.is_file() and path.stat().st_nlink == 1)),
             f"Refusing to replace linked or special GTK config: {path}")
@@ -159,106 +185,270 @@ def retire_panel(record, apply):
     return True
 
 
-def compatibility(args):
-    if COMPAT.exists():
-        record = json.loads(COMPAT.read_text())
-        require(record.get("version") == 1 and record["data"] == str(DATA)
-                and record.get("config") == str(CONFIG), "Use the original account and XDG paths.")
-        migrated = retire_panel(record, args.apply)
-        if args.firefox and not any("preferences" in e for e in record.get("edits", [])):
-            edits = compat_module().firefox_edits(ROOT, CONFIG)
-            for info, _ in edits:
-                print("Update " + info["path"])
+def load_layer(path):
+    if not path.exists():
+        return dict(version=1, data=str(DATA), config=str(CONFIG), assets={}, changes=[], css={})
+    record = json.loads(path.read_text())
+    require(record.get("version") == 1 and record.get("data") == str(DATA)
+            and record.get("config") == str(CONFIG), "Use the original account and XDG paths.")
+    return record
+
+
+def stock_subset(dst, stage, name):
+    # Allow recovery from an interrupted copy, but never discard extra or edited files.
+    legacy = json.loads((ROOT / "reference/widgets-v1.json").read_text()) if name == "widgets" else {}
+    for path in dst.rglob("*"):
+        rel = path.relative_to(dst)
+        source = stage / rel
+        if path.is_symlink() or not source.exists():
+            return False
+        if path.is_dir() and source.is_dir():
+            continue
+        if not path.is_file() or not source.is_file():
+            return False
+        data = path.read_bytes()
+        if data != source.read_bytes() and hashlib.sha256(data).hexdigest() != legacy.get(str(rel)):
+            return False
+    return True
+
+
+class Upgrade:
+    """Check live state and preserve the first rollback value for each managed item."""
+    def __init__(self, args, stack):
+        self.args = args
+        self.stack = stack
+        self.layers = {path: load_layer(path) for path in (EXTRA, COMPAT)}
+        self.changed = False
+        self.widgets = False
+        self.default = COMPAT if args.action == "compat" else EXTRA
+
+    def owner(self, section, key, default=None):
+        for record in self.layers.values():
+            if key in record[section]:
+                return record
+        return self.layers[default or self.default]
+
+    def asset(self, name, src, default=None):
+        dst = asset_path(name)
+        require(src.exists() and not src.is_symlink() and src.resolve().is_relative_to(ROOT),
+                f"Missing or unsafe source: {src}")
+        require(not dst.is_symlink() and (not dst.exists() or dst.is_dir()),
+                f"Refusing to overwrite {dst}")
+        record = self.owner("assets", name, default)
+        # Compile in scratch space so even a missing compiled schema is detected.
+        scratch = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        stage = scratch / "new"
+        stage.mkdir()
+        copy_asset(name, src, stage)
+        expected = tree_digest(stage)
+        current = tree_digest(dst) if dst.exists() else None
+        if current == expected:
+            return
+        if current is not None and current != record["assets"].get(name):
+            require(name in record["assets"] and stock_subset(dst, stage, name),
+                    f"Keeping unmanaged or edited files in {dst}. Check them before updating.")
+        print(f"{'Repair' if current else 'Install'} {dst}")
+        self.changed = True
+        self.widgets |= name == "widgets"
+        if not self.args.apply:
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(self.stack.enter_context(tempfile.TemporaryDirectory(dir=dst.parent)))
+        shutil.copytree(stage, tmp / "new", symlinks=True)
+        require((tree_digest(dst) if os.path.lexists(dst) else None) == current,
+                f"Files changed during upgrade: {dst}")
+        if current is not None:
+            dst.rename(tmp / "old")
+            self.undo.callback((tmp / "old").rename, dst)
+        (tmp / "new").rename(dst)
+        self.undo.callback(dst.rename, tmp / "new")
+        record["assets"][name] = expected
+
+    def file(self, path, before, after):
+        print(f"Update {path}")
+        self.changed = True
+        if self.args.apply:
+            existed = path.exists()
+            require((path.read_bytes() if existed else b"") == before, f"Changed during upgrade: {path}")
+            replace_css(path, after)
+            if existed:
+                self.undo.callback(replace_css, path, before)
+            else:
+                self.undo.callback(path.unlink, missing_ok=True)
+
+    def styles(self, app=None):
+        asset = "flatpak/" + app if app else "controls"
+        default = COMPAT if app else self.default
+        for version in ("3.0", "4.0"):
+            key = app + "/" + version if app else version
+            path = css_path(key)
+            data = path.read_bytes() if path.exists() else b""
+            record = self.owner("css", key, default)
+            prev = record["css"].get(key, {})
+            block = control_css(version, asset)
+            if block in data:
+                continue
+            if CSS_MARKER in data:
+                old = prev.get("block", "").encode()
+                if not old or data.count(old) != 1 or data.count(CSS_MARKER) != 1:
+                    print(f"Keeping edited control rules in {path}")
+                    continue
+                after = data.replace(old, block, 1)
+            else:
+                after = data + block
+            record["css"][key] = dict(block=block.decode(), existed=prev.get("existed", path.exists()),
+                                       digest=hashlib.sha256(data).hexdigest())
+            self.file(path, data, after)
+        self.asset(asset, ROOT / "reference/controls", default)
+
+    def setting(self, schema, key, target):
+        obj = settings(schema)
+        if obj.get_value(key).unpack() == target:
+            return
+        validate(obj, key, target)
+        old = user_value(obj, key)
+        print(f"Set {schema} {key} to {target}")
+        self.changed = True
+        if not self.args.apply:
+            return
+        for record in self.layers.values():
+            for change in record["changes"]:
+                if change[:2] == [schema, key]:
+                    # The extension list may contain newly enabled third-party extensions.
+                    if schema == SHELL:
+                        change[2] = old
+                    change[3] = target
+                    break
+            else:
+                continue
+            break
+        else:
+            self.layers[self.default]["changes"].append([schema, key, old, target])
+        self.undo.callback(write, obj, key, old)
+        write(obj, key, target)
+
+    def desktop(self):
+        shell = settings(SHELL)
+        enabled = list(shell.get_strv("enabled-extensions"))
+        require("liquidglass-widgets@local" not in enabled, "Disable the older Liquid Glass Widgets first.")
+        require(shutil.which("glib-compile-schemas"), "Install libglib2.0-bin for glib-compile-schemas.")
+        require(extension_dir(UUID) in (None, asset_path("widgets")), "Conflicting system widget extension.")
+        self.asset("widgets", ROOT / "reference/widgets")
+        if shell.get_boolean("disable-user-extensions") or UUID in shell.get_strv("disabled-extensions"):
+            print("Widgets disabled by user settings. Enable Mac26 Desktop Widgets in Extensions.")
+        elif UUID not in enabled:
+            self.setting(SHELL, "enabled-extensions", [*enabled, UUID])
+        if "ding@rastersoft.com" in enabled:
+            print("Desktop Icons NG may intercept clicks. Test with it disabled if needed.")
+        calendar_dependencies()
+        if self.args.keep_wallpaper:
+            self.layers[EXTRA]["keep_wallpaper"] = True
+            return
+        if self.layers[EXTRA].get("keep_wallpaper"):
+            return
+        src = ROOT / "reference/montclair_dark.webp"
+        installed = "montclair" in self.layers[EXTRA]["assets"]
+        self.asset("montclair", src)
+        if not installed:
+            for key in ("picture-uri", "picture-uri-dark"):
+                self.setting(BG, key, (asset_path("montclair") / src.name).as_uri())
+            self.setting(BG, "picture-options", "zoom")
+
+    def applications(self):
+        record = self.layers[COMPAT]
+        helper = compat_module()
+        for app in sorted(set(BROWSER_APPS).union(self.args.flatpak)):
+            cfg = flatpak_config(app)
+            if cfg.is_dir():
+                self.styles(app)
+            elif app in self.args.flatpak:
+                raise RuntimeError(f"No existing Flatpak configuration at {cfg}")
+        edits = helper.plan_apps(ROOT, CONFIG, self.args, record)
+        for info, after in edits:
+            path = helper.edit_path(info, CONFIG)
+            before = helper.regular(path)
+            require(helper.digest(before) == info["before"], f"Changed while checking {path}")
+            self.file(path, before, after)
+            existing = record.setdefault("edits", [])
+            existing[:] = [e for e in existing if e["path"] != info["path"]]
+            existing.append(info)
+        if not COMPAT.exists():
+            self.changed = True
+
+    def run(self):
+        args = self.args
+        full = args.action == "upgrade"
+        apps = not full or not (args.buttons_only or args.widgets_only)
+        if apps and retire_panel(self.layers[COMPAT], args.apply):
+            self.changed = True
+        with ExitStack() as undo:
+            self.undo = undo
+            if not full or not args.widgets_only:
+                self.styles()
+                self.setting(WM, "button-layout", "close,minimize,maximize:")
+            if full and not args.buttons_only:
+                self.desktop()
+            if apps:
+                self.applications()
             if args.apply:
-                previous = list(record.get("edits", []))
-                try:
-                    for info, after in edits:
-                        record.setdefault("edits", []).append(info)
-                        save(record, COMPAT)
-                        compat_module().apply_edit(info, after, CONFIG, replace_css)
-                except (Exception, KeyboardInterrupt):
-                    compat_module().restore_edits({"edits": record["edits"][len(previous):]},
-                                                  CONFIG, True, replace_css)
-                    record["edits"] = previous
-                    save(record, COMPAT)
-                    raise
-        elif not migrated:
-            print("In-window compatibility already applied.")
-        return
-    assets, changes, css = {}, [], {}
-    for version in ("3.0", "4.0"):
-        path = css_path(version)
-        data = path.read_bytes() if path.exists() else b""
-        if CSS_MARKER not in data:
-            css[version] = {"block": control_css(version).decode(), "existed": path.exists(),
-                            "digest": hashlib.sha256(data).hexdigest()}
-            print(f"Add Mac26 controls to {path}")
-    if "3.0" in css:
-        require(not os.path.lexists(DATA / ASSETS["controls"]), "Existing GTK control files found.")
-        assets["controls"] = ROOT / "reference/controls"
-    wm = settings(WM)
-    layout = "close,minimize,maximize:"
-    if wm.get_string("button-layout") != layout:
-        validate(wm, "button-layout", layout)
-        changes.append([WM, "button-layout", user_value(wm, "button-layout"), layout])
-        print("Place GTK window controls on the left.")
-    edits = compat_module().plan_apps(ROOT, CONFIG, args)
-    for info, _ in edits:
-        print("Update " + info["path"])
-    if args.apply:
-        apply_plan(assets, changes, COMPAT, css, edits)
+                for path, record in self.layers.items():
+                    if record == load_layer(path) and (path.exists() or path != COMPAT or not apps):
+                        continue
+                    if path.exists():
+                        undo.callback(replace_css, path, path.read_bytes())
+                    else:
+                        undo.callback(path.unlink, missing_ok=True)
+                    save(record, path)
+            undo.pop_all()
+        if not self.changed:
+            print("Requested upgrades already applied. No files need updating.")
+        elif args.apply:
+            print("Applied. Fully quit and reopen affected applications.")
+            if self.widgets:
+                print("Sign out and back in once to load the updated widget code.")
+
+
+def calendar_dependencies():
+    try:
+        import gi
+        for namespace, version in (("ECal", "2.0"), ("EDataServer", "1.2"), ("ICalGLib", "3.0")):
+            gi.require_version(namespace, version)
+        if not shutil.which("gjs"):
+            raise RuntimeError("gjs is missing")
+    except (ValueError, RuntimeError) as error:
+        print(f"Calendar unavailable: {error}. On Kali install gjs, evolution-data-server and gir1.2-ecal-2.0.")
+        return False
+    return True
+
+
+def check_calendar():
+    require(calendar_dependencies(), "Calendar dependencies are missing.")
+    days = 30
+    schema = asset_path("widgets") / "schemas"
+    if (schema / "gschemas.compiled").is_file():
+        key = "org.gnome.shell.extensions.mac26-widgets"
+        def read(name):
+            return int(command("gsettings", "--schemadir", str(schema), "get", key, name))
+        if not read("calendar-layout"):
+            print("Month-only layout selected. Select Wide in Widget Settings to see events.")
+        days = {0: 7, 1: 14, 2: 30, 3: 60}.get(read("calendar-lookahead"), 30)
+    today = GLib.DateTime.new_now_local()
+    start = GLib.DateTime.new_local(today.get_year(), today.get_month(), today.get_day_of_month(), 0, 0, 0)
+    result = subprocess.run(["gjs", "-m", str(ROOT / "reference/widgets/helpers/calendar-events.js"),
+                             str(start.to_unix()), str(start.add_days(days).to_unix()), "--counts"],
+                            capture_output=True, text=True, timeout=95)
+    require(result.returncode == 0, "Cannot query Evolution Data Server. Check your GNOME session and calendar services.")
+    counts = json.loads(result.stdout)
+    print(f"Selected calendars: {counts['sources']}. Failed reads: {counts['failures']}. "
+          f"Events over {days} days: {counts['count']}.")
+    if not counts["sources"] or not counts["count"]:
+        print("Check selected calendars, account sync and upcoming dates in GNOME Calendar.")
+    require(not counts["failures"], "Some calendars could not be read. Check account connectivity.")
 
 
 def upgrade(args):
-    require(not EXTRA.exists(), "Upgrade already applied. Use ./upgrade.sh --undo first.")
-    assets, changes, css = {}, [], {}
-    def add(schema, key, target):
-        obj = settings(schema)
-        validate(obj, key, target)
-        if obj.get_value(key).unpack() != target:
-            changes.append([schema, key, user_value(obj, key), target])
-            print(f"Set {key} to {target}")
-    if not args.widgets_only:
-        assets["controls"] = ROOT / "reference/controls"
-        for version in ("3.0", "4.0"):
-            path = css_path(version)
-            data = path.read_bytes() if path.exists() else b""
-            require(CSS_MARKER not in data, f"Control rules already present: {path}")
-            css[version] = {"block": control_css(version).decode(), "existed": path.exists(),
-                            "digest": hashlib.sha256(data).hexdigest()}
-            print(f"Append colored buttons and hover symbols to {path}")
-        add(WM, "button-layout", "close,minimize,maximize:")
-    if not args.buttons_only:
-        shell = settings(SHELL)
-        enabled = list(shell.get_strv("enabled-extensions"))
-        require("liquidglass-widgets@local" not in enabled,
-                "Disable the older Liquid Glass Widgets extension first to avoid conflicting widgets.")
-        require(not shell.get_boolean("disable-user-extensions"),
-                "User extensions are turned off. Enable them in Extensions or use --buttons-only.")
-        require(UUID not in shell.get_strv("disabled-extensions"),
-                "Mac26 Widgets is explicitly disabled. Remove its disabled entry before reinstalling.")
-        require(shutil.which("glib-compile-schemas"), "Install libglib2.0-bin for glib-compile-schemas.")
-        require(not extension_dir(UUID), "An existing Mac26 Widgets installation was found.")
-        assets["widgets"] = ROOT / "reference/widgets"
-        command("glib-compile-schemas", "--strict", "--dry-run", str(assets["widgets"] / "schemas"))
-        print("Add 13 desktop widgets. Calendar and player data are local. Weather uses Open-Meteo (Paris).")
-        if "ding@rastersoft.com" in enabled:
-            print("Desktop Icons NG can intercept widget clicks. It will be left enabled.")
-        if not args.keep_wallpaper:
-            assets["montclair"] = ROOT / "reference/montclair_dark.webp"
-            uri = (DATA / ASSETS["montclair"] / assets["montclair"].name).as_uri()
-            for key in ("picture-uri", "picture-uri-dark"):
-                add(BG, key, uri)
-            add(BG, "picture-options", "zoom")
-        if UUID not in enabled:
-            add(SHELL, "enabled-extensions", [*enabled, UUID])
-    for name, src in assets.items():
-        require(src.exists() and not src.is_symlink() and src.resolve().is_relative_to(ROOT),
-                f"Missing or unsafe source: {src}")
-        require(not os.path.lexists(DATA / ASSETS[name]), f"Refusing to overwrite {DATA / ASSETS[name]}")
-    if args.apply:
-        apply_plan(assets, changes, EXTRA, css)
-        print("Reopen GTK apps for the buttons. Sign out and back in once for new widgets.")
+    with ExitStack() as stack:
+        Upgrade(args, stack).run()
 
 
 def require(condition, message):
@@ -420,7 +610,7 @@ def raise_error(error):
 
 
 def copy_asset(name, src, stage):
-    if name == "controls":
+    if name == "controls" or name.startswith("flatpak/"):
         shutil.copytree(src, stage, dirs_exist_ok=True, symlinks=True)
     elif name == "widgets":
         shutil.copytree(src, stage, dirs_exist_ok=True, symlinks=True)
@@ -489,7 +679,7 @@ def restore(apply, journal=BACKUP):
         if apply:
             write(obj, key, old)
     for name, expected in record["assets"].items():
-        dst = DATA / ASSETS[name]
+        dst = asset_path(name)
         if not os.path.lexists(dst):
             continue
         if dst.is_symlink() or not dst.is_dir() or tree_digest(dst, check_links=False) != expected:
@@ -512,10 +702,10 @@ def install(args):
     assets, changes = plan(args)
     if not args.apply:
         return
-    apply_plan(assets, changes, BACKUP, {})
+    apply_plan(assets, changes, BACKUP)
 
 
-def apply_plan(assets, changes, journal, css, edits=()):
+def apply_plan(assets, changes, journal):
     record = {"version": 1, "data": str(DATA), "changes": [], "assets": {},
               "config": str(CONFIG), "css": {}}
     save(record, journal)
@@ -533,18 +723,6 @@ def apply_plan(assets, changes, journal, css, edits=()):
                 record["assets"][name] = fingerprint
                 save(record, journal)
                 stage.rename(dst)
-        for version, info in css.items():
-            path = css_path(version)
-            data = path.read_bytes() if path.exists() else b""
-            require(hashlib.sha256(data).hexdigest() == info["digest"] and path.exists() == info["existed"],
-                    f"Settings changed during installation: {path}")
-            record["css"][version] = info
-            save(record, journal)
-            replace_css(path, data + info["block"].encode())
-        for info, after in edits:
-            record.setdefault("edits", []).append(info)
-            save(record, journal)
-            compat_module().apply_edit(info, after, CONFIG, replace_css)
         for schema, key, old, new in changes:
             obj = settings(schema)
             require(user_value(obj, key) == old, f"{key} changed during installation.")
@@ -575,17 +753,28 @@ def main():
     choice = extra.add_mutually_exclusive_group()
     choice.add_argument("--buttons-only", action="store_true", help="skip the wallpaper and widgets")
     choice.add_argument("--widgets-only", action="store_true", help="leave GTK controls alone")
+    extra.add_argument("--check-calendar", action="store_true", help="read only calendar status and event counts")
     extra.add_argument("--keep-wallpaper", action="store_true")
     extra.add_argument("--undo", action="store_true", help="restore only the upgrade")
+    extra.add_argument("--firefox", action="store_true", help="include the closed default Firefox profile")
     compat = commands.add_parser("compat", description="Preview compatibility changes unless --apply is given.")
     compat.add_argument("--undo", action="store_true", help="remove only the compatibility upgrade")
     compat.add_argument("--codex", action="store_true", help="install a local native-frame copy for the tested Linux Codex package")
     compat.add_argument("--xwayland", action="store_true", help="use XWayland for the local Codex copy only (less isolation)")
     compat.add_argument("--firefox", action="store_true", help="style the closed default Firefox profile directly")
+    for cmd in (extra, compat):
+        cmd.add_argument("--flatpak", action="append", default=[], metavar="APP_ID",
+                         help="also install GTK rules in this existing Flatpak config")
     for cmd in (setup, undo, extra, compat):
         cmd.add_argument("--apply", action="store_true", help="make the displayed changes")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as your desktop user, never with sudo.")
+    if args.action == "upgrade" and args.check_calendar:
+        require(not args.apply and not args.undo, "--check-calendar is read-only. Use it separately.")
+        check_calendar()
+        return
+    if args.action == "upgrade" and (args.buttons_only or args.widgets_only):
+        require(not args.firefox and not args.flatpak, "Use app options with a full upgrade.")
     def dispatch():
         if args.action == "compat":
             require(not args.xwayland or args.codex, "--xwayland requires --codex")
@@ -619,8 +808,8 @@ def main():
                     compat_module("codex_native").install(DATA, STATE, args.apply, save, tree_digest,
                                                          ["--ozone-platform=" + mode, "--gtk-version=3"])
                 else:
-                    compatibility(args)
-        elif COMPAT.exists():
+                    upgrade(args)
+        elif COMPAT.exists() and args.action == "install":
             raise RuntimeError("Undo the compatibility layer with ./compat.sh --undo --apply first")
         elif args.action == "upgrade" and args.undo:
             restore(args.apply, EXTRA)

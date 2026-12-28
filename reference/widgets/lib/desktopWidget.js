@@ -12,6 +12,7 @@ import {slots, fitSlot} from './referenceLayout.js';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -150,10 +151,12 @@ class DesktopWidget extends St.Widget {
             return Clutter.EVENT_STOP;
         }
 
-        if (button !== Clutter.BUTTON_PRIMARY || this._settings.get_boolean('lock-position'))
+        if (button !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_PROPAGATE;
 
         const [sx, sy] = event.get_coords();
+        this._press = [sx, sy];
+        this._dragging = false;
         this._dragOffset = [sx - this.x, sy - this.y];
         this._grab = global.stage.grab(this);
         return Clutter.EVENT_STOP;
@@ -163,7 +166,10 @@ class DesktopWidget extends St.Widget {
         const [sx, sy] = event.get_coords();
 
         if (this._grab) {
-            this._moveTo(sx - this._dragOffset[0], sy - this._dragOffset[1]);
+            // A click must never save a position or start a drag, even when locked.
+            this._dragging ||= Math.hypot(sx - this._press[0], sy - this._press[1]) >= 8;
+            if (this._dragging && !this._settings.get_boolean('lock-position'))
+                this._moveTo(sx - this._dragOffset[0], sy - this._dragOffset[1]);
             return Clutter.EVENT_STOP;
         }
 
@@ -179,6 +185,15 @@ class DesktopWidget extends St.Widget {
 
         this._endDrag();
 
+        if (!this._dragging) {
+            const [ok, x, y] = this.transform_stage_point(...event.get_coords());
+            if (ok && x >= 0 && x < this.width && y >= 0 && y < this.height)
+                this.onClick(x, y);
+            return Clutter.EVENT_STOP;
+        }
+        if (this._settings.get_boolean('lock-position'))
+            return Clutter.EVENT_STOP;
+
         // Each set_int() fires a change that reloads the geometry; reloading
         // between the two would see a stale (or unset, -1) y and jump.
         const {x, y} = this;
@@ -187,6 +202,27 @@ class DesktopWidget extends St.Widget {
         this._settings.set_int(`${this._prefix}-y`, y);
         this._savingPosition = false;
         return Clutter.EVENT_STOP;
+    }
+
+    onClick() {
+        const apps = Shell.AppSystem.get_default();
+        if (this._prefix.startsWith('clock-') || this._prefix.startsWith('city-')) {
+            const app = apps.lookup_app('org.gnome.clocks.desktop') ??
+                apps.lookup_app('gnome-datetime-panel.desktop');
+            if (app) {
+                app.activate();
+                return;
+            }
+        } else if (this._prefix === 'weather') {
+            this._client.refresh();
+            const app = apps.lookup_app('org.gnome.Weather.desktop');
+            if (app) {
+                app.activate();
+                return;
+            }
+        }
+        // Give cards without a dedicated app direct access to their actions.
+        this._openMenu();
     }
 
     _endDrag() {

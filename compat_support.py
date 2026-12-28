@@ -150,13 +150,6 @@ def edit_path(info, config):
     return path
 
 
-def apply_edit(info, after, config, replace):
-    path = edit_path(info, config)
-    if digest(regular(path)) != info["before"] or path.exists() != info["existed"]:
-        raise RuntimeError(f"Changed while preparing the upgrade: {path}")
-    replace(path, after)
-
-
 def restore_edits(record, config, apply, replace):
     # Validate all file locations and profile locks before making any change.
     edits = [(info, edit_path(info, config)) for info in reversed(record.get("edits", []))]
@@ -189,16 +182,37 @@ def restore_edits(record, config, apply, replace):
                 replace(path, text.encode())
 
 
-def plan_apps(root, config, args):
+def plan_apps(root, config, args, record):
     edits = []
     try:
         edits.extend(code_edit(config))
         print("VS Code will use the native GTK title bar.")
     except RuntimeError as exc:
         print(f"Skipping VS Code: {exc}")
-    if args.firefox:
+    # Only touch Firefox with explicit opt-in. Upgrade an older managed block
+    # in place, retaining the original preference rollback entries.
+    prior = next((i for i in record.get("edits", [])
+                  if i["path"].endswith("/chrome/userChrome.css")), None)
+    if args.firefox and not prior:
         edits.extend(firefox_edits(root, config))
+    elif prior:
+        try:
+            path = edit_path(prior, config)
+            before = regular(path)
+            block = "\n" + (root / "compatibility/userChrome.css").read_text() + "\n"
+            old = prior["block"].encode()
+            if before.count(old) == 1:
+                after = before.replace(old, block.encode(), 1)
+            elif b"Mac26 Firefox title controls" not in before:
+                after = before + block.encode()
+            else:
+                raise RuntimeError("Keeping modified Firefox rules.")
+            if before != after:
+                edits.append((dict(prior, block=block, before=digest(before)), after))
+        except RuntimeError as exc:
+            if args.firefox:
+                raise
+            print(f"Firefox deferred: {exc}")
     else:
-        print("Firefox unchanged. For in-window buttons, quit Firefox and add --firefox.")
-    print("Chrome and Chromium use existing GTK styles. No panel buttons will be added.")
+        print("Firefox unchanged. Quit Firefox and use --firefox to opt in.")
     return edits
