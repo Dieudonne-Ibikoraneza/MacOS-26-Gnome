@@ -48,6 +48,9 @@ SHELL = "org.gnome.shell"
 UUID = "mac26-widgets@local"
 ASSETS.update(controls="mac26/controls", widgets="gnome-shell/extensions/" + UUID, montclair="backgrounds/Mac26-Montclair")
 ALLOWED[SHELL] = {"enabled-extensions"}
+COMPAT = STATE / "compatibility.json"
+PANEL_ID = "mac26-controls@local"
+ASSETS["panel"] = "gnome-shell/extensions/" + PANEL_ID
 CSS_MARKER = b"/* Mac26 traffic lights v1 */"
 
 
@@ -119,6 +122,91 @@ def restore_controls(record, apply):
                 path.unlink()
             else:
                 replace_css(path, remaining)
+
+
+def compat_module(name="compat_support"):
+    # Standalone older upgrade packages don't include the compatibility module.
+    import importlib.util
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(name, ROOT / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def retire_panel(record, apply):
+    """Migrate the old compatibility layer without reverting app settings."""
+    if "panel" not in record["assets"]:
+        return False
+    shell = settings(SHELL)
+    enabled = list(shell.get_strv("enabled-extensions"))
+    print("Retire the old Mac26 panel controls, keeping other extensions.")
+    if PANEL_ID in enabled:
+        remaining = [item for item in enabled if item != PANEL_ID]
+        validate(shell, "enabled-extensions", remaining)
+        if apply:
+            write(shell, "enabled-extensions", remaining)
+    dst = DATA / ASSETS["panel"]
+    if os.path.lexists(dst):
+        if dst.is_symlink() or not dst.is_dir() or tree_digest(dst, check_links=False) != record["assets"]["panel"]:
+            print(f"Keeping modified extension files at {dst}")
+        elif apply:
+            shutil.rmtree(dst)
+    del record["assets"]["panel"]
+    record["changes"] = [c for c in record["changes"] if c[:2] != [SHELL, "enabled-extensions"]]
+    if apply:
+        save(record, COMPAT)
+    return True
+
+
+def compatibility(args):
+    if COMPAT.exists():
+        record = json.loads(COMPAT.read_text())
+        require(record.get("version") == 1 and record["data"] == str(DATA)
+                and record.get("config") == str(CONFIG), "Use the original account and XDG paths.")
+        migrated = retire_panel(record, args.apply)
+        if args.firefox and not any("preferences" in e for e in record.get("edits", [])):
+            edits = compat_module().firefox_edits(ROOT, CONFIG)
+            for info, _ in edits:
+                print("Update " + info["path"])
+            if args.apply:
+                previous = list(record.get("edits", []))
+                try:
+                    for info, after in edits:
+                        record.setdefault("edits", []).append(info)
+                        save(record, COMPAT)
+                        compat_module().apply_edit(info, after, CONFIG, replace_css)
+                except (Exception, KeyboardInterrupt):
+                    compat_module().restore_edits({"edits": record["edits"][len(previous):]},
+                                                  CONFIG, True, replace_css)
+                    record["edits"] = previous
+                    save(record, COMPAT)
+                    raise
+        elif not migrated:
+            print("In-window compatibility already applied.")
+        return
+    assets, changes, css = {}, [], {}
+    for version in ("3.0", "4.0"):
+        path = css_path(version)
+        data = path.read_bytes() if path.exists() else b""
+        if CSS_MARKER not in data:
+            css[version] = {"block": control_css(version).decode(), "existed": path.exists(),
+                            "digest": hashlib.sha256(data).hexdigest()}
+            print(f"Add Mac26 controls to {path}")
+    if "3.0" in css:
+        require(not os.path.lexists(DATA / ASSETS["controls"]), "Existing GTK control files found.")
+        assets["controls"] = ROOT / "reference/controls"
+    wm = settings(WM)
+    layout = "close,minimize,maximize:"
+    if wm.get_string("button-layout") != layout:
+        validate(wm, "button-layout", layout)
+        changes.append([WM, "button-layout", user_value(wm, "button-layout"), layout])
+        print("Place GTK window controls on the left.")
+    edits = compat_module().plan_apps(ROOT, CONFIG, args)
+    for info, _ in edits:
+        print("Update " + info["path"])
+    if args.apply:
+        apply_plan(assets, changes, COMPAT, css, edits)
 
 
 def upgrade(args):
@@ -366,7 +454,10 @@ def restore(apply, journal=BACKUP):
     record = json.loads(journal.read_text())
     require(record.get("version") == 1 and record["data"] == str(DATA),
             "Unexpected backup or XDG data directory. Keep the original environment.")
-    if journal == EXTRA:
+    if journal == COMPAT:
+        require(record.get("config") == str(CONFIG), "Use the original config directory.")
+        compat_module().restore_edits(record, CONFIG, apply, replace_css)
+    if journal in (EXTRA, COMPAT):
         restore_controls(record, apply)
     pending = []
     for schema, key, old, installed in reversed(record["changes"]):
@@ -381,11 +472,12 @@ def restore(apply, journal=BACKUP):
             continue
         current = user_value(obj, key)
         if schema == SHELL:
-            require(journal == EXTRA and key == "enabled-extensions", "Unexpected extension change")
-            if UUID not in (current or []):
+            require(journal in (EXTRA, COMPAT) and key == "enabled-extensions", "Unexpected extension change")
+            uuid = PANEL_ID if journal == COMPAT else UUID
+            if uuid not in (current or []):
                 continue
             if current != installed:
-                old = [item for item in current if item != UUID]
+                old = [item for item in current if item != uuid]
                 installed = current
         if current == old:
             continue
@@ -423,7 +515,7 @@ def install(args):
     apply_plan(assets, changes, BACKUP, {})
 
 
-def apply_plan(assets, changes, journal, css):
+def apply_plan(assets, changes, journal, css, edits=()):
     record = {"version": 1, "data": str(DATA), "changes": [], "assets": {},
               "config": str(CONFIG), "css": {}}
     save(record, journal)
@@ -449,6 +541,10 @@ def apply_plan(assets, changes, journal, css):
             record["css"][version] = info
             save(record, journal)
             replace_css(path, data + info["block"].encode())
+        for info, after in edits:
+            record.setdefault("edits", []).append(info)
+            save(record, journal)
+            compat_module().apply_edit(info, after, CONFIG, replace_css)
         for schema, key, old, new in changes:
             obj = settings(schema)
             require(user_value(obj, key) == old, f"{key} changed during installation.")
@@ -481,17 +577,51 @@ def main():
     choice.add_argument("--widgets-only", action="store_true", help="leave GTK controls alone")
     extra.add_argument("--keep-wallpaper", action="store_true")
     extra.add_argument("--undo", action="store_true", help="restore only the upgrade")
-    for cmd in (setup, undo, extra):
+    compat = commands.add_parser("compat", description="Preview compatibility changes unless --apply is given.")
+    compat.add_argument("--undo", action="store_true", help="remove only the compatibility upgrade")
+    compat.add_argument("--codex", action="store_true", help="install a local native-frame copy for the tested Linux Codex package")
+    compat.add_argument("--xwayland", action="store_true", help="use XWayland for the local Codex copy only (less isolation)")
+    compat.add_argument("--firefox", action="store_true", help="style the closed default Firefox profile directly")
+    for cmd in (setup, undo, extra, compat):
         cmd.add_argument("--apply", action="store_true", help="make the displayed changes")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as your desktop user, never with sudo.")
     def dispatch():
+        if args.action == "compat":
+            require(not args.xwayland or args.codex, "--xwayland requires --codex")
+            require(not (args.codex and args.firefox), "Apply Firefox and Codex separately.")
+        if args.action == "restore" or (args.action == "compat" and args.undo):
+            if (STATE / "codex-native.json").exists():
+                compat_module("codex_native").undo(DATA, STATE, args.apply, tree_digest)
+            if args.action == "compat" and args.codex:
+                return
         if args.action == "restore":
+            had_compat = COMPAT.exists()
+            if had_compat:
+                restore(args.apply, COMPAT)
             had_extra = EXTRA.exists()
             if had_extra:
                 restore(args.apply, EXTRA)
-            if BACKUP.exists() or not had_extra:
+            if BACKUP.exists() or not (had_extra or had_compat):
                 restore(args.apply)
+        elif args.action == "compat":
+            if args.undo:
+                restore(args.apply, COMPAT)
+            else:
+                check_session()
+                if args.codex:
+                    require(COMPAT.exists(), "Run ./compat.sh --apply first.")
+                    require("panel" not in json.loads(COMPAT.read_text())["assets"],
+                            "Retire old controls with ./compat.sh --apply first.")
+                    mode = "x11" if args.xwayland else "wayland"
+                    if args.xwayland:
+                        print("Only this copy uses XWayland. Other X11 clients can access its window and input.")
+                    compat_module("codex_native").install(DATA, STATE, args.apply, save, tree_digest,
+                                                         ["--ozone-platform=" + mode, "--gtk-version=3"])
+                else:
+                    compatibility(args)
+        elif COMPAT.exists():
+            raise RuntimeError("Undo the compatibility layer with ./compat.sh --undo --apply first")
         elif args.action == "upgrade" and args.undo:
             restore(args.apply, EXTRA)
         else:
@@ -517,4 +647,4 @@ if __name__ == "__main__":
         main()
     except (OSError, RuntimeError, GLib.Error, ValueError, KeyError, subprocess.SubprocessError,
             KeyboardInterrupt) as exc:
-        sys.exit(f"Stopped: {exc or 'interrupted'}. For an interrupted upgrade use ./upgrade.sh --undo --apply. For the base theme use ./uninstall.sh --apply.")
+        sys.exit(f"Stopped: {exc or 'interrupted'}. Preview rollback with ./compat.sh --undo, ./upgrade.sh --undo or ./uninstall.sh as appropriate.")

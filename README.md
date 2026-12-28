@@ -1,6 +1,10 @@
 # MacOS 26 for GNOME 51
 
-A local adaptation of [xnoviiq/MacOS-26-Gnome](https://github.com/xnoviiq/MacOS-26-Gnome/tree/c3eb105e79d9ea832ffacf188196065ad5c68a8d) for Kali and GNOME Shell 51. It uses the original MacTahoe GTK 3 artwork, icons, cursors and wallpapers. The desktop keeps its own Shell extensions, GTK 4 / libadwaita styling, application launchers, browser profiles, fonts, menus and keyboard shortcuts.
+A local adaptation of [xnoviiq/MacOS-26-Gnome](https://github.com/xnoviiq/MacOS-26-Gnome/tree/c3eb105e79d9ea832ffacf188196065ad5c68a8d) for Kali and GNOME Shell 51. It uses the original MacTahoe GTK 3 artwork, icons, cursors and wallpapers. The base preset keeps your Shell extensions, GTK 4 / libadwaita styling, application launchers, browser profiles, fonts, menus and keyboard shortcuts.
+
+## Codex and other apps
+
+Preview `./compat.sh` and apply `./compat.sh --apply` after your other layers. This sets up in-window controls and removes older duplicate panel buttons. See the [compatibility guide](COMPATIBILITY.md) for app support, the optional local Codex build, Firefox styling and rollback.
 
 ## Add the 01-desktop-widgets layout and colored hover buttons
 
