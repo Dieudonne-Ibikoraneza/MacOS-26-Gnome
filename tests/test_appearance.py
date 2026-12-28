@@ -105,6 +105,46 @@ class Appearance(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertFalse((self.data / "themes/Mac26-Local").exists())
 
+    def test_upgrade_preserves_previous_install_and_other_extensions(self):
+        css = self.home / "config/gtk-4.0/gtk.css"
+        css.parent.mkdir(parents=True)
+        css.write_bytes(b"/* original */")
+        self.cli("./install.sh", *MINIMAL, "--apply")
+        base = self.state.read_bytes()
+        self.cli("./upgrade.sh")
+        self.assertEqual(css.read_bytes(), b"/* original */")
+        self.cli("./upgrade.sh", "--apply")
+        self.assertIn("Mac26 traffic lights", css.read_text())
+        self.assertEqual(self.state.read_bytes(), base)
+        self.assertIn("mac26-widgets@local", self.get("org.gnome.shell", "enabled-extensions"))
+        folder = self.data / "gnome-shell/extensions/mac26-widgets@local"
+        self.assertTrue((folder / "schemas/gschemas.compiled").is_file())
+        self.assertIn("montclair_dark", self.get("org.gnome.desktop.background", "picture-uri-dark"))
+        self.cli("gsettings", "set", "org.gnome.shell", "enabled-extensions",
+                 "['mac26-widgets@local','user@local']")
+        with css.open("ab") as f:
+            f.write(b"/* later */")
+        self.cli("./upgrade.sh", "--undo", "--apply")
+        self.assertEqual(css.read_bytes(), b"/* original *//* later */")
+        self.assertFalse((self.home / "config/gtk-3.0/gtk.css").exists())
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.get("org.gnome.shell", "enabled-extensions"), "['user@local']")
+        self.assertEqual(self.state.read_bytes(), base)
+        self.cli("./uninstall.sh", "--apply")
+
+    def test_buttons_only_and_linked_css(self):
+        css = self.home / "config/gtk-3.0/gtk.css"
+        css.parent.mkdir(parents=True)
+        css.symlink_to(self.home / "other.css")
+        self.assertIn("linked", self.cli("./upgrade.sh", "--buttons-only", "--apply", fail=True))
+        self.assertTrue(css.is_symlink())
+        css.unlink()
+        self.cli("./upgrade.sh", "--buttons-only", "--apply")
+        self.assertFalse((self.data / "gnome-shell/extensions/mac26-widgets@local").exists())
+        self.assertIn("button.titlebutton.maximize:hover", css.read_text())
+        self.cli("./uninstall.sh", "--apply")
+        self.assertFalse(css.exists())
+
     def test_optional_extensions(self):
         base = self.data / "gnome-shell/extensions"
         for uuid in (DOCK, BLUR):

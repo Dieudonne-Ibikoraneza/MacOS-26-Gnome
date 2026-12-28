@@ -42,6 +42,137 @@ ALLOWED = {INTERFACE: {"color-scheme", "gtk-theme", "icon-theme", "cursor-theme"
            BLUR + ".dash-to-dock": set(GLASS_VALUES)}
 
 
+CONFIG = Path(GLib.get_user_config_dir())
+EXTRA = STATE / "reference.json"
+SHELL = "org.gnome.shell"
+UUID = "mac26-widgets@local"
+ASSETS.update(controls="mac26/controls", widgets="gnome-shell/extensions/" + UUID, montclair="backgrounds/Mac26-Montclair")
+ALLOWED[SHELL] = {"enabled-extensions"}
+CSS_MARKER = b"/* Mac26 traffic lights v1 */"
+
+
+def control_css(version):
+    from base64 import b64encode
+    chunks = ["", CSS_MARKER.decode()]
+    for name in ("close", "minimize", "maximize"):
+        selectors = (["windowcontrols button." + name, "windowcontrols button." + name + ".image-button"]
+                     if version == "4.0" else ["button.titlebutton." + name,
+                                              "headerbar button.titlebutton." + name])
+        def rule(suffix, body):
+            chunks.append(",\n".join(s + suffix for s in selectors) + " { " + body + " }")
+        def image(hover):
+            filename = name + ("-hover" if hover else "") + ".svg"
+            # GTK 3 needs file URLs, GTK 4 can embed SVG data directly.
+            if version == "3.0":
+                url = (DATA / ASSETS["controls"] / filename).as_uri()
+            else:
+                svg = (ROOT / "reference/controls" / filename).read_bytes()
+                url = "data:image/svg+xml;base64," + b64encode(svg).decode()
+            return f'background-image: url("{url}");'
+        rule("", "min-height: 20px; min-width: 20px; padding: 0; margin: 0 2px; "
+             "border: none; border-radius: 50%; box-shadow: none; background-color: transparent; "
+             "background-position: center; background-size: 16px 16px; background-repeat: no-repeat; "
+             "opacity: 1; color: transparent; transition: none; " + image(False))
+        rule(" image", "opacity: 0;")
+        rule(":backdrop", "opacity: 1; " + image(False))
+        for state in (":hover", ":backdrop:hover", ":active"):
+            rule(state, "background-color: transparent; box-shadow: none; " + image(True))
+    return ("\n".join(chunks) + "\n/* End Mac26 traffic lights */\n").encode()
+
+
+def css_path(version):
+    require(version in ("3.0", "4.0"), "Unknown GTK version")
+    path = CONFIG / ("gtk-" + version) / "gtk.css"
+    require(not path.is_symlink() and not path.parent.is_symlink() and
+            (not path.exists() or (path.is_file() and path.stat().st_nlink == 1)),
+            f"Refusing to replace linked or special GTK config: {path}")
+    return path
+
+
+def replace_css(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        if path.exists():
+            os.fchmod(temp.fileno(), path.stat().st_mode & 0o777)
+        temp.write(data)
+        temp.flush()
+        os.fsync(temp.fileno())
+    os.replace(temp.name, path)
+
+
+def restore_controls(record, apply):
+    require(record.get("config") == str(CONFIG), "Use the original XDG config directory")
+    for version, info in record.get("css", {}).items():
+        path = css_path(version)
+        if not path.exists():
+            continue
+        data = path.read_bytes()
+        block = info["block"].encode()
+        if block not in data:
+            if CSS_MARKER in data:
+                print(f"Keeping edited control rules in {path}")
+            continue
+        print(f"Remove only Mac26 control rules from {path}")
+        if apply:
+            remaining = data.replace(block, b"", 1)
+            if not remaining and not info["existed"]:
+                path.unlink()
+            else:
+                replace_css(path, remaining)
+
+
+def upgrade(args):
+    require(not EXTRA.exists(), "Upgrade already applied. Use ./upgrade.sh --undo first.")
+    assets, changes, css = {}, [], {}
+    def add(schema, key, target):
+        obj = settings(schema)
+        validate(obj, key, target)
+        if obj.get_value(key).unpack() != target:
+            changes.append([schema, key, user_value(obj, key), target])
+            print(f"Set {key} to {target}")
+    if not args.widgets_only:
+        assets["controls"] = ROOT / "reference/controls"
+        for version in ("3.0", "4.0"):
+            path = css_path(version)
+            data = path.read_bytes() if path.exists() else b""
+            require(CSS_MARKER not in data, f"Control rules already present: {path}")
+            css[version] = {"block": control_css(version).decode(), "existed": path.exists(),
+                            "digest": hashlib.sha256(data).hexdigest()}
+            print(f"Append colored buttons and hover symbols to {path}")
+        add(WM, "button-layout", "close,minimize,maximize:")
+    if not args.buttons_only:
+        shell = settings(SHELL)
+        enabled = list(shell.get_strv("enabled-extensions"))
+        require("liquidglass-widgets@local" not in enabled,
+                "Disable the older Liquid Glass Widgets extension first to avoid conflicting widgets.")
+        require(not shell.get_boolean("disable-user-extensions"),
+                "User extensions are turned off. Enable them in Extensions or use --buttons-only.")
+        require(UUID not in shell.get_strv("disabled-extensions"),
+                "Mac26 Widgets is explicitly disabled. Remove its disabled entry before reinstalling.")
+        require(shutil.which("glib-compile-schemas"), "Install libglib2.0-bin for glib-compile-schemas.")
+        require(not extension_dir(UUID), "An existing Mac26 Widgets installation was found.")
+        assets["widgets"] = ROOT / "reference/widgets"
+        command("glib-compile-schemas", "--strict", "--dry-run", str(assets["widgets"] / "schemas"))
+        print("Add 13 desktop widgets. Calendar and player data are local. Weather uses Open-Meteo (Paris).")
+        if "ding@rastersoft.com" in enabled:
+            print("Desktop Icons NG can intercept widget clicks. It will be left enabled.")
+        if not args.keep_wallpaper:
+            assets["montclair"] = ROOT / "reference/montclair_dark.webp"
+            uri = (DATA / ASSETS["montclair"] / assets["montclair"].name).as_uri()
+            for key in ("picture-uri", "picture-uri-dark"):
+                add(BG, key, uri)
+            add(BG, "picture-options", "zoom")
+        if UUID not in enabled:
+            add(SHELL, "enabled-extensions", [*enabled, UUID])
+    for name, src in assets.items():
+        require(src.exists() and not src.is_symlink() and src.resolve().is_relative_to(ROOT),
+                f"Missing or unsafe source: {src}")
+        require(not os.path.lexists(DATA / ASSETS[name]), f"Refusing to overwrite {DATA / ASSETS[name]}")
+    if args.apply:
+        apply_plan(assets, changes, EXTRA, css)
+        print("Reopen GTK apps for the buttons. Sign out and back in once for new widgets.")
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -201,7 +332,12 @@ def raise_error(error):
 
 
 def copy_asset(name, src, stage):
-    if name == "wallpaper":
+    if name == "controls":
+        shutil.copytree(src, stage, dirs_exist_ok=True, symlinks=True)
+    elif name == "widgets":
+        shutil.copytree(src, stage, dirs_exist_ok=True, symlinks=True)
+        command("glib-compile-schemas", "--strict", str(stage / "schemas"))
+    elif name in ("wallpaper", "montclair"):
         shutil.copyfile(src, stage / src.name)
     elif name == "gtk":
         shutil.copytree(src, stage / "gtk-3.0", symlinks=True)
@@ -215,21 +351,23 @@ def copy_asset(name, src, stage):
         index.write_text(text.replace("Name=" + ICONS[name], "Name=" + Path(ASSETS[name]).name, 1))
 
 
-def save(record):
+def save(record, journal):
     with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as out:
         json.dump(record, out, indent=2)
         out.flush()
         os.fsync(out.fileno())
-    os.replace(out.name, BACKUP)
+    os.replace(out.name, journal)
 
 
-def restore(apply):
-    if not BACKUP.exists():
+def restore(apply, journal=BACKUP):
+    if not journal.exists():
         print("No active installation from this version. Nothing to restore.")
         return
-    record = json.loads(BACKUP.read_text())
+    record = json.loads(journal.read_text())
     require(record.get("version") == 1 and record["data"] == str(DATA),
             "Unexpected backup or XDG data directory. Keep the original environment.")
+    if journal == EXTRA:
+        restore_controls(record, apply)
     pending = []
     for schema, key, old, installed in reversed(record["changes"]):
         require(key in ALLOWED.get(schema, ()), "Unknown setting in backup")
@@ -242,6 +380,13 @@ def restore(apply):
             pending.append([schema, key, old, installed])
             continue
         current = user_value(obj, key)
+        if schema == SHELL:
+            require(journal == EXTRA and key == "enabled-extensions", "Unexpected extension change")
+            if UUID not in (current or []):
+                continue
+            if current != installed:
+                old = [item for item in current if item != UUID]
+                installed = current
         if current == old:
             continue
         if current != installed:
@@ -264,9 +409,9 @@ def restore(apply):
     if apply:
         if pending:
             record.update(changes=pending[::-1], assets={})
-            save(record)
+            save(record, journal)
             raise RuntimeError("Other changes restored. Restore missing extension schemas and retry")
-        BACKUP.unlink()
+        journal.unlink()
         print("Restored. Other GNOME settings and extensions were left alone.")
 
 
@@ -275,8 +420,13 @@ def install(args):
     assets, changes = plan(args)
     if not args.apply:
         return
-    record = {"version": 1, "data": str(DATA), "changes": [], "assets": {}}
-    save(record)
+    apply_plan(assets, changes, BACKUP, {})
+
+
+def apply_plan(assets, changes, journal, css):
+    record = {"version": 1, "data": str(DATA), "changes": [], "assets": {},
+              "config": str(CONFIG), "css": {}}
+    save(record, journal)
     try:
         for name, src in assets.items():
             dst = DATA / ASSETS[name]
@@ -289,20 +439,28 @@ def install(args):
                 fingerprint = tree_digest(stage)
                 require(not os.path.lexists(dst), f"Destination appeared: {dst}")
                 record["assets"][name] = fingerprint
-                save(record)
+                save(record, journal)
                 stage.rename(dst)
+        for version, info in css.items():
+            path = css_path(version)
+            data = path.read_bytes() if path.exists() else b""
+            require(hashlib.sha256(data).hexdigest() == info["digest"] and path.exists() == info["existed"],
+                    f"Settings changed during installation: {path}")
+            record["css"][version] = info
+            save(record, journal)
+            replace_css(path, data + info["block"].encode())
         for schema, key, old, new in changes:
             obj = settings(schema)
             require(user_value(obj, key) == old, f"{key} changed during installation.")
             # Journal only attempted writes, including an interrupted last write.
             record["changes"].append([schema, key, old, new])
-            save(record)
+            save(record, journal)
             write(obj, key, new)
     except (Exception, KeyboardInterrupt):
         print("Install interrupted. Attempting automatic rollback.", file=sys.stderr)
-        restore(True)
+        restore(True, journal)
         raise
-    print(f"Applied. Rollback record: {BACKUP}")
+    print(f"Applied. Rollback record: {journal}")
 
 
 def main():
@@ -317,26 +475,40 @@ def main():
     setup.add_argument("--dock", action="store_true", help="style an already active Dash to Dock")
     setup.add_argument("--glass", action="store_true", help="style an active Blur my Shell")
     undo = commands.add_parser("restore", description="Preview rollback by default")
-    for cmd in (setup, undo):
+    extra = commands.add_parser("upgrade", description="Add the 01-desktop-widgets layout and colored GTK buttons.")
+    choice = extra.add_mutually_exclusive_group()
+    choice.add_argument("--buttons-only", action="store_true", help="skip the wallpaper and widgets")
+    choice.add_argument("--widgets-only", action="store_true", help="leave GTK controls alone")
+    extra.add_argument("--keep-wallpaper", action="store_true")
+    extra.add_argument("--undo", action="store_true", help="restore only the upgrade")
+    for cmd in (setup, undo, extra):
         cmd.add_argument("--apply", action="store_true", help="make the displayed changes")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as your desktop user, never with sudo.")
-    if args.action == "install":
-        check_session()
+    def dispatch():
+        if args.action == "restore":
+            had_extra = EXTRA.exists()
+            if had_extra:
+                restore(args.apply, EXTRA)
+            if BACKUP.exists() or not had_extra:
+                restore(args.apply)
+        elif args.action == "upgrade" and args.undo:
+            restore(args.apply, EXTRA)
+        else:
+            check_session()
+            if args.action == "install":
+                require(not EXTRA.exists(), "Apply the base theme before the upgrade.")
+                install(args)
+            else:
+                upgrade(args)
     if args.apply:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not STATE.is_symlink() and STATE.stat().st_uid == os.getuid(), "Unsafe state path")
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if args.action == "install":
-                install(args)
-            else:
-                restore(True)
+            dispatch()
     else:
-        if args.action == "install":
-            install(args)
-        else:
-            restore(False)
+        dispatch()
         print("Preview only. Add --apply to make changes.")
 
 
@@ -345,4 +517,4 @@ if __name__ == "__main__":
         main()
     except (OSError, RuntimeError, GLib.Error, ValueError, KeyError, subprocess.SubprocessError,
             KeyboardInterrupt) as exc:
-        sys.exit(f"Stopped: {exc or 'interrupted'}. If needed, retry ./uninstall.sh --apply.")
+        sys.exit(f"Stopped: {exc or 'interrupted'}. For an interrupted upgrade use ./upgrade.sh --undo --apply. For the base theme use ./uninstall.sh --apply.")

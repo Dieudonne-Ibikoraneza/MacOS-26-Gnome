@@ -2,6 +2,10 @@
 
 A local adaptation of [xnoviiq/MacOS-26-Gnome](https://github.com/xnoviiq/MacOS-26-Gnome/tree/c3eb105e79d9ea832ffacf188196065ad5c68a8d) for Kali and GNOME Shell 51. It uses the original MacTahoe GTK 3 artwork, icons, cursors and wallpapers. The desktop keeps its own Shell extensions, GTK 4 / libadwaita styling, application launchers, browser profiles, fonts, menus and keyboard shortcuts.
 
+## Add the 01-desktop-widgets layout and colored hover buttons
+
+For an existing installation, preview with `./upgrade.sh` and apply with `./upgrade.sh --apply`. Sign out and back in once. On a new installation, apply the base theme first if you also want its icons and GTK 3 theme. The upgrade also works standalone. [See the upgrade guide](UPGRADE.md) for options, privacy, credits and separate rollback.
+
 ## Start with a preview
 
 Run in a GNOME 51 terminal as your desktop user. The scripts use system Python 3.11+ with PyGObject (python3-gi on Kali), GSettings and gnome-shell. No network access or package installation is required by the scripts.
@@ -48,7 +52,7 @@ The private record is `$XDG_STATE_HOME/macos26-gnome51/active.json` (normally `~
 
 ## Scope and checks
 
-The local checkout keeps the original files for reference. The root installer ignores the original extensions, desktop shortcuts, Firefox overrides, dconf dumps, fonts and third-party tools. The alternate root scripts redirect to the same preview-first installer. Avoid running nested upstream scripts or importing the original settings. The portable archive contains only the installer, rollback tool, documentation, licenses and selected artwork.
+The local checkout keeps the original files for reference. The root installer ignores the original extensions, desktop shortcuts, Firefox overrides, dconf dumps, fonts and third-party tools. The alternate root scripts redirect to the same preview-first installer. Avoid running nested upstream scripts or importing the original settings. The separate upgrade includes a GNOME 51 widget extension and the matching wallpaper.
 
 In the full checkout, run `/usr/bin/python3 -I tests/test_appearance.py` as a normal user. The tests use temporary homes, a separate settings backend, simulated GNOME Shell commands, the installed Dash to Dock schema and compiled Blur my Shell XML. They do not render a live desktop.
 

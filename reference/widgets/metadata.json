@@ -1,0 +1,15 @@
+{
+  "uuid": "mac26-widgets@local",
+  "name": "Mac26 Desktop Widgets",
+  "description": "macOS-style desktop widgets on a liquid-glass background. A GNOME Shell port of liquidglass-kde-widgets.",
+  "shell-version": [
+    "51"
+  ],
+  "session-modes": [
+    "user"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.mac26-widgets",
+  "gettext-domain": "liquidglass-widgets",
+  "url": "https://github.com/Niwmua/liquidglass-gnome-widgets",
+  "version-name": "0.2.1"
+}
