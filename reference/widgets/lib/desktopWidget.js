@@ -62,7 +62,7 @@ class DesktopWidget extends St.Widget {
 
         this._buildMenu();
 
-        Main.layoutManager._backgroundGroup.add_child(this);
+        extension.widgetLayer.actor.add_child(this);
 
         const geometryKeys = ['x', 'y', ...this.sizeKeys()].map(k => `changed::${prefix}-${k}`);
         for (const signal of geometryKeys)

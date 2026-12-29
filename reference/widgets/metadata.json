@@ -11,5 +11,5 @@
   "settings-schema": "org.gnome.shell.extensions.mac26-widgets",
   "gettext-domain": "liquidglass-widgets",
   "url": "https://github.com/Niwmua/liquidglass-gnome-widgets",
-  "version-name": "0.3.0"
+  "version-name": "0.3.1"
 }

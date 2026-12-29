@@ -1,7 +1,21 @@
 {
-  "metadata.json": "971d13c0265a139bf1fae55aa1061ff057f69133917210ecff92948fd9441462",
-  "lib/desktopWidget.js": "f3cc74500200bc666c74a5fb274bb0b0fff0f1e4495fc6394374e1d31dca65af",
+  "metadata.json": [
+    "971d13c0265a139bf1fae55aa1061ff057f69133917210ecff92948fd9441462",
+    "21dbfa3380cb04799998e6ffbd23f7d5e43457922ec3bb89993a447ac52585cd"
+  ],
+  "lib/desktopWidget.js": [
+    "f3cc74500200bc666c74a5fb274bb0b0fff0f1e4495fc6394374e1d31dca65af",
+    "04952d918d354ede305ab3136ea45752d8d630bc97e4d5eba94fb9ce7c4019ca"
+  ],
   "widgets/calendar.js": "79d5631bbdda3ce3ccb17249505260cb5dca6a2ead5d3897c19e6ee6b7eed730",
-  "helpers/calendar-events.js": "f3e2a8325c8f6de614bc05549c950265748ecfd310f6a980e54ac7c034cf2961",
-  "lib/calendarEvents.js": "8d5cb6040603eecf4f2890f6707f34e5f515945c1d20c51c2a740e501ea4663e"
+  "helpers/calendar-events.js": [
+    "f3e2a8325c8f6de614bc05549c950265748ecfd310f6a980e54ac7c034cf2961",
+    "4a16760b683071e8e73336ab0a01bda41f99cc4a0cfcb8703e22343a2536f842"
+  ],
+  "lib/calendarEvents.js": [
+    "8d5cb6040603eecf4f2890f6707f34e5f515945c1d20c51c2a740e501ea4663e",
+    "f29426688b1b21d1356235218c5b53f30486b65aec5b6f9f246e1ae8346a408b"
+  ],
+  "extension.js": "a4c3f1b1dcfdec3d6a70a307f7d4aef0d69a5ea989a89e8082482ff18fb333ed",
+  "helpers/eds-tasks.js": "e0e839ba37eef7daa65246e5c40b9a7c8f5240d4b51e3b636db86ecbbca258bc"
 }

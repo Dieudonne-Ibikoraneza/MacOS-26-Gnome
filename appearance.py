@@ -200,14 +200,19 @@ def stock_subset(dst, stage, name):
     for path in dst.rglob("*"):
         rel = path.relative_to(dst)
         source = stage / rel
-        if path.is_symlink() or not source.exists():
+        if path.is_symlink():
             return False
         if path.is_dir() and source.is_dir():
             continue
-        if not path.is_file() or not source.is_file():
+        if not path.is_file():
             return False
         data = path.read_bytes()
-        if data != source.read_bytes() and hashlib.sha256(data).hexdigest() != legacy.get(str(rel)):
+        if source.is_file() and data == source.read_bytes():
+            continue
+        known = legacy.get(str(rel), [])
+        if isinstance(known, str):
+            known = [known]
+        if hashlib.sha256(data).hexdigest() not in known:
             return False
     return True
 
@@ -339,7 +344,7 @@ class Upgrade:
         elif UUID not in enabled:
             self.setting(SHELL, "enabled-extensions", [*enabled, UUID])
         if "ding@rastersoft.com" in enabled:
-            print("Desktop Icons NG may intercept clicks. Test with it disabled if needed.")
+            print("Desktop Icons NG detected. Widgets track the desktop window as it starts.")
         calendar_dependencies()
         if self.args.keep_wallpaper:
             self.layers[EXTRA]["keep_wallpaper"] = True
@@ -413,10 +418,8 @@ def calendar_dependencies():
         import gi
         for namespace, version in (("ECal", "2.0"), ("EDataServer", "1.2"), ("ICalGLib", "3.0")):
             gi.require_version(namespace, version)
-        if not shutil.which("gjs"):
-            raise RuntimeError("gjs is missing")
     except (ValueError, RuntimeError) as error:
-        print(f"Calendar unavailable: {error}. On Kali install gjs, evolution-data-server and gir1.2-ecal-2.0.")
+        print(f"Calendar unavailable: {error}. On Kali install evolution-data-server and gir1.2-ecal-2.0.")
         return False
     return True
 
@@ -434,7 +437,7 @@ def check_calendar():
         days = {0: 7, 1: 14, 2: 30, 3: 60}.get(read("calendar-lookahead"), 30)
     today = GLib.DateTime.new_now_local()
     start = GLib.DateTime.new_local(today.get_year(), today.get_month(), today.get_day_of_month(), 0, 0, 0)
-    result = subprocess.run(["gjs", "-m", str(ROOT / "reference/widgets/helpers/calendar-events.js"),
+    result = subprocess.run(["/usr/bin/python3", "-I", "-B", str(ROOT / "reference/widgets/helpers/calendar_events.py"),
                              str(start.to_unix()), str(start.add_days(days).to_unix()), "--counts"],
                             capture_output=True, text=True, timeout=95)
     require(result.returncode == 0, "Cannot query Evolution Data Server. Check your GNOME session and calendar services.")

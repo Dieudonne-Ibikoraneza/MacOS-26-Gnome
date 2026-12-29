@@ -1,6 +1,6 @@
 // Reads and toggles tasks (VTODO) in Evolution Data Server for the Reminders
 // widget, running in its own process so a slow online account can never stall
-// GNOME Shell (same design as helpers/calendar-events.js):
+// GNOME Shell (same design as helpers/calendar_events.py):
 //
 //   gjs -m eds-tasks.js list
 //   gjs -m eds-tasks.js toggle <sourceUid> <taskUid> <0|1>

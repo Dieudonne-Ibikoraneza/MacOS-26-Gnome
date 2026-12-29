@@ -1,5 +1,5 @@
 // Upcoming calendar events for the calendar widget, read by running
-// helpers/calendar-events.js in its own process (see that file for why).
+// helpers/calendar_events.py in its own process (see that file for why).
 // Refreshes on load(), every REFRESH_MINUTES, and whenever the widget asks.
 
 import Gio from 'gi://Gio';
@@ -11,8 +11,7 @@ const HELPER_TIMEOUT_SECONDS = 90;
 export class CalendarEvents {
     // onChanged(events) runs after each successful read.
     constructor(extension, onChanged) {
-        this._helper = extension.dir.get_child('helpers').get_child('calendar-events.js').get_path();
-        this._gjs = GLib.find_program_in_path('gjs');
+        this._helper = extension.dir.get_child('helpers').get_child('calendar_events.py').get_path();
         this._onChanged = onChanged;
         this._subprocess = null;
         this._timeoutId = 0;
@@ -36,11 +35,6 @@ export class CalendarEvents {
     }
 
     refresh() {
-        if (!this._gjs) {
-            this.failed = true;
-            this._onChanged(this.events);
-            return;
-        }
         if (this._subprocess) {
             this._pending = true;
             return;
@@ -53,7 +47,7 @@ export class CalendarEvents {
         let proc;
         try {
             proc = Gio.Subprocess.new(
-                [this._gjs, '-m', this._helper, String(start.to_unix()), String(end.to_unix())],
+                ['/usr/bin/python3', '-I', '-B', this._helper, String(start.to_unix()), String(end.to_unix())],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
         } catch (e) {
             console.warn(`liquidglass-widgets: calendar events: ${e.message}`);

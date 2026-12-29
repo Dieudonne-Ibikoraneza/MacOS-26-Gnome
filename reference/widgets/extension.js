@@ -2,6 +2,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {clearImageCache} from './lib/draw.js';
+import {WidgetLayer} from './lib/widgetLayer.js';
 import {TimerModel} from './lib/timerModel.js';
 import {AnalogClock} from './widgets/clockAnalog.js';
 import {DigitalClock} from './widgets/clockDigital.js';
@@ -50,6 +51,7 @@ export default class LiquidGlassWidgets extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._widgets = new Map();
+        this.widgetLayer = new WidgetLayer();
         this.timerModel = new TimerModel(this._settings);
 
         for (const {key} of WIDGETS)
@@ -64,6 +66,8 @@ export default class LiquidGlassWidgets extends Extension {
         for (const widget of this._widgets.values())
             widget.destroy();
         this._widgets = null;
+        this.widgetLayer.destroy();
+        this.widgetLayer = null;
         this.timerModel.destroy();
         this.timerModel = null;
         this._settings = null;

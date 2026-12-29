@@ -23,7 +23,7 @@ Reopen affected apps completely, including browser background processes. **Sign 
 
 Click a clock to open Clocks or date settings. Click the weather card to refresh it and open GNOME Weather where available. Click a date or event to open it in GNOME Calendar. Other cards expose their menu or dedicated controls. A short click does not move a card. Drag at least eight pixels to reposition it. Lock Position still allows clicks. Right-click a card to see actions and preferences.
 
-Run `./upgrade.sh --check-calendar` for source counts, failed reads and the number of events within the selected date range. The command does not print event names. If the reader is missing on Kali, install the calendar packages with `sudo apt install gjs gnome-calendar evolution-data-server gir1.2-ecal-2.0`. Select **Wide** in the calendar widget settings for the list. In GNOME Calendar, enable the calendars you want and confirm your accounts have synced. The widget reads selected Evolution Data Server calendars, refreshes every two minutes and also offers **Refresh Events** on right-click. If no events exist in the selected date range, the list is empty.
+Run `./upgrade.sh --check-calendar` for source counts, failed reads and the number of events within the selected date range. The command does not print event names. If the reader is missing on Kali, install the calendar packages with `sudo apt install gnome-calendar evolution-data-server gir1.2-ecal-2.0`. Select **Wide** in the calendar widget settings for the list. In GNOME Calendar, enable the calendars you want and confirm your accounts have synced. The widget reads selected Evolution Data Server calendars, refreshes every two minutes and also offers **Refresh Events** on right-click. If no events exist in the selected date range, the list is empty.
 
 ## Window controls
 
@@ -31,7 +31,7 @@ Hover over the close and minimize buttons to see × and −. The green button sh
 
 The 13 glass cards use the layout of 01-desktop-widgets. They scale to the primary monitor's work area. Drag a card to move it, or right-click it for preferences. In **Extensions → Mac26 Desktop Widgets**, choose which cards to show and set the weather location. Weather starts in Paris to match the reference. Cities and coordinates for weather queries go to Open-Meteo. The calendar uses GNOME calendars, and music follows compatible players. The lyrics view can request track information from LRCLIB. The reference's sample events and music are not installed. Your changes to widget preferences are kept for reuse.
 
-If widgets appear but do not respond to clicks, Desktop Icons NG can be covering them. Temporarily toggle it off in Extensions to check. The installer leaves unrelated extensions alone. If graphics performance drops, turn off redundant clocks or choose Solid in the widget preferences. The widgets run in the user session only.
+Widgets follow desktop-window stacking when an icon manager starts after login. If clicks still stop, run `gnome-extensions info mac26-widgets@local` and `gnome-extensions list --active` after the problem starts. The installer leaves unrelated extensions alone. If graphics performance drops, turn off redundant clocks or choose Solid in the widget preferences. The widgets run in the user session only.
 
 ## Credits
 
